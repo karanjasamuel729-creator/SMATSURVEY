@@ -1,0 +1,586 @@
+import React, { useState } from 'react';
+import { Calculator, TrendingUp, Map, FileText, AlertCircle } from 'lucide-react';
+
+const SurveyingApp = () => {
+  const [activeTab, setActiveTab] = useState('traverse');
+  const [traverseData, setTraverseData] = useState([
+    { station: 'A', angle: '', distance: '' },
+    { station: 'B', angle: '', distance: '' }
+  ]);
+  const [levelingData, setLevelingData] = useState([
+    { station: 'BM1', bs: '', is: '', fs: '', elevation: '100.000' }
+  ]);
+  const [startBearing, setStartBearing] = useState('');
+  const [traverseResults, setTraverseResults] = useState(null);
+  const [levelingResults, setLevelingResults] = useState(null);
+
+  const calculateTraverse = () => {
+    if (traverseData.length < 2) {
+      alert('Please add at least 2 stations');
+      return;
+    }
+
+    let currentBearing = parseFloat(startBearing) || 0;
+    const stations = [];
+    let totalX = 0;
+    let totalY = 0;
+    let sumAngles = 0;
+    let totalDistance = 0;
+
+    // Calculate raw coordinates
+    traverseData.forEach((point, idx) => {
+      const angle = parseFloat(point.angle) || 0;
+      const distance = parseFloat(point.distance) || 0;
+      
+      sumAngles += angle;
+      totalDistance += distance;
+      
+      if (idx > 0) {
+        currentBearing = (currentBearing + angle - 180) % 360;
+        if (currentBearing < 0) currentBearing += 360;
+      }
+
+      const bearingRad = (currentBearing * Math.PI) / 180;
+      const deltaX = distance * Math.sin(bearingRad);
+      const deltaY = distance * Math.cos(bearingRad);
+      
+      totalX += deltaX;
+      totalY += deltaY;
+
+      stations.push({
+        station: point.station,
+        angle: angle,
+        distance: distance,
+        bearing: currentBearing,
+        deltaX: deltaX,
+        deltaY: deltaY
+      });
+    });
+
+    // Calculate misclosure and accuracy
+    const linearMisclosure = Math.sqrt(totalX * totalX + totalY * totalY);
+    const relativeAccuracy = totalDistance / linearMisclosure;
+    const theoreticalAngleSum = (stations.length - 2) * 180;
+    const angularMisclosure = Math.abs(sumAngles - theoreticalAngleSum);
+
+    // Apply Bowditch adjustment
+    let runningX = 0;
+    let runningY = 0;
+    
+    stations.forEach((station) => {
+      const distance = station.distance;
+      station.correctionX = -(totalX * distance / totalDistance);
+      station.correctionY = -(totalY * distance / totalDistance);
+      station.adjustedDeltaX = station.deltaX + station.correctionX;
+      station.adjustedDeltaY = station.deltaY + station.correctionY;
+      
+      runningX += station.adjustedDeltaX;
+      runningY += station.adjustedDeltaY;
+      
+      station.x = runningX;
+      station.y = runningY;
+    });
+
+    // Calculate area
+    let area = 0;
+    for (let i = 0; i < stations.length; i++) {
+      const x1 = stations[i].x;
+      const y1 = stations[i].y;
+      const x2 = stations[(i + 1) % stations.length].x;
+      const y2 = stations[(i + 1) % stations.length].y;
+      area += (x1 * y2 - x2 * y1);
+    }
+    area = Math.abs(area / 2);
+
+    setTraverseResults({
+      stations,
+      misclosureX: totalX,
+      misclosureY: totalY,
+      linearMisclosure: linearMisclosure,
+      totalDistance: totalDistance,
+      relativeAccuracy: relativeAccuracy,
+      angularMisclosure: angularMisclosure,
+      theoreticalAngleSum: theoreticalAngleSum,
+      actualAngleSum: sumAngles,
+      area: area,
+      perimeter: totalDistance
+    });
+  };
+
+  const calculateLeveling = () => {
+    if (levelingData.length < 2) {
+      alert('Please add at least 2 stations');
+      return;
+    }
+
+    const results = [];
+    let totalBS = 0;
+    let totalFS = 0;
+    let totalIS = 0;
+    let currentHI = 0;
+    
+    levelingData.forEach((point, idx) => {
+      const bs = parseFloat(point.bs) || 0;
+      const isVal = parseFloat(point.is) || 0;
+      const fs = parseFloat(point.fs) || 0;
+      
+      totalBS += bs;
+      totalFS += fs;
+      totalIS += isVal;
+
+      let hi = 0;
+      let elevation = 0;
+      
+      if (idx === 0) {
+        elevation = parseFloat(point.elevation);
+        if (bs > 0) {
+          hi = elevation + bs;
+          currentHI = hi;
+        }
+      } else {
+        if (bs > 0) {
+          elevation = currentHI - (parseFloat(levelingData[idx - 1].fs) || 0);
+          hi = elevation + bs;
+          currentHI = hi;
+        } else if (fs > 0) {
+          hi = currentHI;
+          elevation = hi - fs;
+        } else if (isVal > 0) {
+          hi = currentHI;
+          elevation = hi - isVal;
+        }
+      }
+
+      results.push({
+        station: point.station,
+        bs: bs,
+        is: isVal,
+        fs: fs,
+        hi: hi,
+        elevation: elevation
+      });
+    });
+
+    const firstElev = parseFloat(levelingData[0].elevation);
+    const lastElev = results[results.length - 1].elevation;
+    const misclosure = (totalBS - totalFS) - (lastElev - firstElev);
+    
+    const numSetups = levelingData.filter(d => parseFloat(d.bs) > 0).length - 1;
+    const allowableMisclosure = 0.012 * Math.sqrt(Math.max(1, numSetups));
+
+    setLevelingResults({
+      stations: results,
+      totalBS: totalBS,
+      totalFS: totalFS,
+      totalIS: totalIS,
+      misclosure: misclosure,
+      allowableMisclosure: allowableMisclosure,
+      acceptable: Math.abs(misclosure) <= allowableMisclosure
+    });
+  };
+
+  const addTraverseRow = () => {
+    setTraverseData([...traverseData, { station: '', angle: '', distance: '' }]);
+  };
+
+  const addLevelingRow = () => {
+    setLevelingData([...levelingData, { station: '', bs: '', is: '', fs: '', elevation: '' }]);
+  };
+
+  const updateTraverseRow = (index, field, value) => {
+    const newData = [...traverseData];
+    newData[index][field] = value;
+    setTraverseData(newData);
+  };
+
+  const updateLevelingRow = (index, field, value) => {
+    const newData = [...levelingData];
+    newData[index][field] = value;
+    setLevelingData(newData);
+  };
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 p-4">
+      <div className="max-w-7xl mx-auto">
+        <div className="bg-white rounded-lg shadow-xl overflow-hidden">
+          <div className="bg-gradient-to-r from-blue-600 to-indigo-600 p-6 text-white">
+            <div className="flex items-center gap-3">
+              <Map className="w-8 h-8" />
+              <div>
+                <h1 className="text-3xl font-bold">Surveying Computation Tool</h1>
+                <p className="text-blue-100 mt-1">Professional Traverse & Leveling with Accuracy Assessment</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex border-b bg-gray-50">
+            <button
+              onClick={() => setActiveTab('traverse')}
+              className={'flex items-center gap-2 px-6 py-4 font-semibold transition-colors ' + (activeTab === 'traverse' ? 'text-blue-600 border-b-2 border-blue-600 bg-white' : 'text-gray-600 hover:text-blue-600')}
+            >
+              <Calculator className="w-5 h-5" />
+              Traverse Computation
+            </button>
+            <button
+              onClick={() => setActiveTab('leveling')}
+              className={'flex items-center gap-2 px-6 py-4 font-semibold transition-colors ' + (activeTab === 'leveling' ? 'text-blue-600 border-b-2 border-blue-600 bg-white' : 'text-gray-600 hover:text-blue-600')}
+            >
+              <TrendingUp className="w-5 h-5" />
+              Differential Leveling
+            </button>
+          </div>
+
+          <div className="p-6">
+            {activeTab === 'traverse' && (
+              <div>
+                <div className="mb-6">
+                  <label className="block text-sm font-semibold text-gray-700 mb-2">
+                    Starting Bearing (degrees)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.0001"
+                    value={startBearing}
+                    onChange={(e) => setStartBearing(e.target.value)}
+                    className="w-48 px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                    placeholder="0.0000"
+                  />
+                  <p className="text-xs text-gray-500 mt-1">Bowditch (Compass Rule) Adjustment Method</p>
+                </div>
+
+                <div className="overflow-x-auto mb-6">
+                  <table className="w-full border-collapse">
+                    <thead>
+                      <tr className="bg-gray-100">
+                        <th className="border border-gray-300 px-4 py-2 text-left font-semibold">Station</th>
+                        <th className="border border-gray-300 px-4 py-2 text-left font-semibold">Angle (°)</th>
+                        <th className="border border-gray-300 px-4 py-2 text-left font-semibold">Distance (m)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {traverseData.map((row, idx) => (
+                        <tr key={idx} className="hover:bg-gray-50">
+                          <td className="border border-gray-300 px-4 py-2">
+                            <input
+                              type="text"
+                              value={row.station}
+                              onChange={(e) => updateTraverseRow(idx, 'station', e.target.value)}
+                              className="w-full px-2 py-1 border border-gray-300 rounded"
+                              placeholder="Station"
+                            />
+                          </td>
+                          <td className="border border-gray-300 px-4 py-2">
+                            <input
+                              type="number"
+                              step="0.0001"
+                              value={row.angle}
+                              onChange={(e) => updateTraverseRow(idx, 'angle', e.target.value)}
+                              className="w-full px-2 py-1 border border-gray-300 rounded"
+                              placeholder="90.0000"
+                            />
+                          </td>
+                          <td className="border border-gray-300 px-4 py-2">
+                            <input
+                              type="number"
+                              step="0.001"
+                              value={row.distance}
+                              onChange={(e) => updateTraverseRow(idx, 'distance', e.target.value)}
+                              className="w-full px-2 py-1 border border-gray-300 rounded"
+                              placeholder="100.000"
+                            />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="flex gap-3 mb-6">
+                  <button
+                    onClick={addTraverseRow}
+                    className="px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 font-semibold"
+                  >
+                    + Add Station
+                  </button>
+                  <button
+                    onClick={calculateTraverse}
+                    className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-semibold"
+                  >
+                    Calculate Traverse
+                  </button>
+                </div>
+
+                {traverseResults && (
+                  <div className="bg-gradient-to-r from-blue-50 to-indigo-50 rounded-lg p-6 border border-blue-200">
+                    <h3 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2">
+                      <FileText className="w-5 h-5" />
+                      Traverse Results - Bowditch Adjustment
+                    </h3>
+
+                    <div className="overflow-x-auto mb-6">
+                      <table className="w-full border-collapse bg-white rounded-lg overflow-hidden text-sm">
+                        <thead>
+                          <tr className="bg-blue-600 text-white">
+                            <th className="border border-blue-500 px-3 py-2">Station</th>
+                            <th className="border border-blue-500 px-3 py-2">Distance</th>
+                            <th className="border border-blue-500 px-3 py-2">ΔX</th>
+                            <th className="border border-blue-500 px-3 py-2">ΔY</th>
+                            <th className="border border-blue-500 px-3 py-2">Corr X</th>
+                            <th className="border border-blue-500 px-3 py-2">Corr Y</th>
+                            <th className="border border-blue-500 px-3 py-2">Adj ΔX</th>
+                            <th className="border border-blue-500 px-3 py-2">Adj ΔY</th>
+                            <th className="border border-blue-500 px-3 py-2">X</th>
+                            <th className="border border-blue-500 px-3 py-2">Y</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {traverseResults.stations.map((s, idx) => (
+                            <tr key={idx} className="hover:bg-blue-50">
+                              <td className="border border-gray-300 px-3 py-2 font-semibold">{s.station}</td>
+                              <td className="border border-gray-300 px-3 py-2 text-right">{s.distance.toFixed(3)}</td>
+                              <td className="border border-gray-300 px-3 py-2 text-right">{s.deltaX.toFixed(3)}</td>
+                              <td className="border border-gray-300 px-3 py-2 text-right">{s.deltaY.toFixed(3)}</td>
+                              <td className="border border-gray-300 px-3 py-2 text-right text-orange-600">{s.correctionX.toFixed(3)}</td>
+                              <td className="border border-gray-300 px-3 py-2 text-right text-orange-600">{s.correctionY.toFixed(3)}</td>
+                              <td className="border border-gray-300 px-3 py-2 text-right text-green-600 font-semibold">{s.adjustedDeltaX.toFixed(3)}</td>
+                              <td className="border border-gray-300 px-3 py-2 text-right text-green-600 font-semibold">{s.adjustedDeltaY.toFixed(3)}</td>
+                              <td className="border border-gray-300 px-3 py-2 text-right font-bold">{s.x.toFixed(3)}</td>
+                              <td className="border border-gray-300 px-3 py-2 text-right font-bold">{s.y.toFixed(3)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div className="grid md:grid-cols-2 gap-6">
+                      <div className="bg-white rounded-lg p-4 border border-blue-200">
+                        <h4 className="font-bold text-gray-800 mb-3 flex items-center gap-2">
+                          <AlertCircle className="w-5 h-5 text-orange-500" />
+                          Accuracy Assessment
+                        </h4>
+                        <div className="space-y-2 text-sm">
+                          <div className="flex justify-between">
+                            <span className="text-gray-600">Misclosure X:</span>
+                            <span className="font-semibold">{traverseResults.misclosureX.toFixed(3)} m</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-gray-600">Misclosure Y:</span>
+                            <span className="font-semibold">{traverseResults.misclosureY.toFixed(3)} m</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-gray-600">Linear Misclosure:</span>
+                            <span className="font-semibold">{traverseResults.linearMisclosure.toFixed(3)} m</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-gray-600">Total Distance:</span>
+                            <span className="font-semibold">{traverseResults.totalDistance.toFixed(3)} m</span>
+                          </div>
+                          <div className="flex justify-between pt-2 border-t">
+                            <span className="text-gray-600 font-semibold">Relative Accuracy:</span>
+                            <span className="font-bold text-blue-600 text-lg">1:{Math.abs(traverseResults.relativeAccuracy.toFixed(0))}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="bg-white rounded-lg p-4 border border-blue-200">
+                        <h4 className="font-bold text-gray-800 mb-3 flex items-center gap-2">
+                          <AlertCircle className="w-5 h-5 text-purple-500" />
+                          Area & Angles
+                        </h4>
+                        <div className="space-y-2 text-sm">
+                          <div className="flex justify-between">
+                            <span className="text-gray-600">Angular Misclosure:</span>
+                            <span className="font-semibold">{traverseResults.angularMisclosure.toFixed(4)}°</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-gray-600">Perimeter:</span>
+                            <span className="font-semibold">{traverseResults.perimeter.toFixed(3)} m</span>
+                          </div>
+                          <div className="flex justify-between pt-2 border-t">
+                            <span className="text-gray-600 font-semibold">Area:</span>
+                            <span className="font-bold text-green-600 text-lg">{traverseResults.area.toFixed(2)} m²</span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeTab === 'leveling' && (
+              <div>
+                <div className="mb-4">
+                  <p className="text-sm text-gray-600">Enter backsight (BS), intermediate sight (IS), and foresight (FS) readings. First station must have a known elevation.</p>
+                </div>
+
+                <div className="overflow-x-auto mb-6">
+                  <table className="w-full border-collapse">
+                    <thead>
+                      <tr className="bg-gray-100">
+                        <th className="border border-gray-300 px-4 py-2 text-left font-semibold">Station</th>
+                        <th className="border border-gray-300 px-4 py-2 text-left font-semibold">BS (m)</th>
+                        <th className="border border-gray-300 px-4 py-2 text-left font-semibold">IS (m)</th>
+                        <th className="border border-gray-300 px-4 py-2 text-left font-semibold">FS (m)</th>
+                        <th className="border border-gray-300 px-4 py-2 text-left font-semibold">Elevation (m)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {levelingData.map((row, idx) => (
+                        <tr key={idx} className="hover:bg-gray-50">
+                          <td className="border border-gray-300 px-4 py-2">
+                            <input
+                              type="text"
+                              value={row.station}
+                              onChange={(e) => updateLevelingRow(idx, 'station', e.target.value)}
+                              className="w-full px-2 py-1 border border-gray-300 rounded"
+                              placeholder="BM1"
+                            />
+                          </td>
+                          <td className="border border-gray-300 px-4 py-2">
+                            <input
+                              type="number"
+                              step="0.001"
+                              value={row.bs}
+                              onChange={(e) => updateLevelingRow(idx, 'bs', e.target.value)}
+                              className="w-full px-2 py-1 border border-gray-300 rounded"
+                              placeholder="1.234"
+                            />
+                          </td>
+                          <td className="border border-gray-300 px-4 py-2">
+                            <input
+                              type="number"
+                              step="0.001"
+                              value={row.is}
+                              onChange={(e) => updateLevelingRow(idx, 'is', e.target.value)}
+                              className="w-full px-2 py-1 border border-gray-300 rounded"
+                              placeholder="2.345"
+                            />
+                          </td>
+                          <td className="border border-gray-300 px-4 py-2">
+                            <input
+                              type="number"
+                              step="0.001"
+                              value={row.fs}
+                              onChange={(e) => updateLevelingRow(idx, 'fs', e.target.value)}
+                              className="w-full px-2 py-1 border border-gray-300 rounded"
+                              placeholder="3.456"
+                            />
+                          </td>
+                          <td className="border border-gray-300 px-4 py-2">
+                            <input
+                              type="number"
+                              step="0.001"
+                              value={row.elevation}
+                              onChange={(e) => updateLevelingRow(idx, 'elevation', e.target.value)}
+                              className="w-full px-2 py-1 border border-gray-300 rounded"
+                              placeholder="100.000"
+                              disabled={idx !== 0}
+                            />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="flex gap-3 mb-6">
+                  <button
+                    onClick={addLevelingRow}
+                    className="px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 font-semibold"
+                  >
+                    + Add Station
+                  </button>
+                  <button
+                    onClick={calculateLeveling}
+                    className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-semibold"
+                  >
+                    Calculate Leveling
+                  </button>
+                </div>
+
+                {levelingResults && (
+                  <div className="bg-gradient-to-r from-green-50 to-teal-50 rounded-lg p-6 border border-green-200">
+                    <h3 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2">
+                      <FileText className="w-5 h-5" />
+                      Leveling Results
+                    </h3>
+
+                    <div className="overflow-x-auto mb-6">
+                      <table className="w-full border-collapse bg-white rounded-lg overflow-hidden">
+                        <thead>
+                          <tr className="bg-green-600 text-white">
+                            <th className="border border-green-500 px-3 py-2 text-left">Station</th>
+                            <th className="border border-green-500 px-3 py-2 text-right">BS (m)</th>
+                            <th className="border border-green-500 px-3 py-2 text-right">IS (m)</th>
+                            <th className="border border-green-500 px-3 py-2 text-right">FS (m)</th>
+                            <th className="border border-green-500 px-3 py-2 text-right">HI (m)</th>
+                            <th className="border border-green-500 px-3 py-2 text-right">Elevation (m)</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {levelingResults.stations.map((s, idx) => (
+                            <tr key={idx} className="hover:bg-green-50">
+                              <td className="border border-gray-300 px-3 py-2 font-semibold">{s.station}</td>
+                              <td className="border border-gray-300 px-3 py-2 text-right">{s.bs > 0 ? s.bs.toFixed(3) : '-'}</td>
+                              <td className="border border-gray-300 px-3 py-2 text-right">{s.is > 0 ? s.is.toFixed(3) : '-'}</td>
+                              <td className="border border-gray-300 px-3 py-2 text-right">{s.fs > 0 ? s.fs.toFixed(3) : '-'}</td>
+                              <td className="border border-gray-300 px-3 py-2 text-right">{s.hi.toFixed(3)}</td>
+                              <td className="border border-gray-300 px-3 py-2 text-right font-semibold">{s.elevation.toFixed(3)}</td>
+                            </tr>
+                          ))}
+                          <tr className="bg-gray-100 font-bold">
+                            <td className="border border-gray-300 px-3 py-2">TOTALS</td>
+                            <td className="border border-gray-300 px-3 py-2 text-right">{levelingResults.totalBS.toFixed(3)}</td>
+                            <td className="border border-gray-300 px-3 py-2 text-right">{levelingResults.totalIS.toFixed(3)}</td>
+                            <td className="border border-gray-300 px-3 py-2 text-right">{levelingResults.totalFS.toFixed(3)}</td>
+                            <td className="border border-gray-300 px-3 py-2"></td>
+                            <td className="border border-gray-300 px-3 py-2"></td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div className="bg-white rounded-lg p-4 border border-green-200">
+                      <h4 className="font-bold text-gray-800 mb-3 flex items-center gap-2">
+                        <AlertCircle className="w-5 h-5 text-orange-500" />
+                        Accuracy Assessment
+                      </h4>
+                      <div className="space-y-2 text-sm">
+                        <div className="flex justify-between">
+                          <span className="text-gray-600">Misclosure:</span>
+                          <span className="font-semibold">{levelingResults.misclosure.toFixed(3)} m</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-gray-600">Allowable (±12mm√K):</span>
+                          <span className="font-semibold">±{levelingResults.allowableMisclosure.toFixed(3)} m</span>
+                        </div>
+                        <div className="flex justify-between pt-2 border-t">
+                          <span className="text-gray-600 font-semibold">Status:</span>
+                          <span className={'font-bold text-lg ' + (levelingResults.acceptable ? 'text-green-600' : 'text-red-600')}>
+                            {levelingResults.acceptable ? '✓ ACCEPTABLE' : '✗ EXCEEDS TOLERANCE'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="mt-6 bg-white rounded-lg shadow p-4 text-sm text-gray-600">
+          <p className="font-semibold mb-2">📋 Quick Guide:</p>
+          <ul className="list-disc list-inside space-y-1">
+            <li><strong>Traverse:</strong> Enter interior angles and distances. Bowditch adjustment applies corrections proportional to distance.</li>
+            <li><strong>Leveling:</strong> BS = Backsight, IS = Intermediate Sight, FS = Foresight. First station needs known elevation.</li>
+            <li><strong>Accuracy:</strong> Relative accuracy shows as 1:N ratio. Leveling uses ±12mm√K standard for allowable error.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default SurveyingApp;
